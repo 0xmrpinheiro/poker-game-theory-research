@@ -38,10 +38,16 @@ above is from this synthetic example, not the AAPL run.
 
 ## Reproduce the historical AAPL comparison
 
-With the virtual environment active:
+**macOS / Linux**
 
 ```sh
-python poker_trading_algorithm.py --ticker AAPL --start 2010-01-01 --end 2023-01-01 --save-csv aapl.csv
+.venv/bin/python poker_trading_algorithm.py --ticker AAPL --start 2010-01-01 --end 2023-01-01 --save-csv aapl.csv
+```
+
+**Windows PowerShell**
+
+```powershell
+.\.venv\Scripts\python.exe poker_trading_algorithm.py --ticker AAPL --start 2010-01-01 --end 2023-01-01 --save-csv aapl.csv
 ```
 
 The script downloads adjusted daily closes from Yahoo Finance and uses the
@@ -62,13 +68,22 @@ historical data can change, so a new download may differ by a few cents or more.
 `--save-csv` keeps the monthly closes that were used. Reload the file to get
 exactly the same results, with no network:
 
+**macOS / Linux**
+
 ```sh
-python poker_trading_algorithm.py --csv aapl.csv --plot comparison.png
+.venv/bin/python poker_trading_algorithm.py --csv aapl.csv --plot comparison.png
+```
+
+**Windows PowerShell**
+
+```powershell
+.\.venv\Scripts\python.exe poker_trading_algorithm.py --csv aapl.csv --plot comparison.png
 ```
 
 You can also supply your own CSV with `Date` and `Close` (adjusted month-end
 close) columns, one row per consecutive month. Dates can be `YYYY-MM` or
-`YYYY-MM-DD`. If a date has a time zone, the script uses the day as written.
+`YYYY-MM-DD`. If a date also has a time and a time zone (`Z`, `UTC` or an offset
+such as `+02:00`), the script uses the day as written.
 
 ## How the comparison works
 
@@ -91,8 +106,16 @@ educational research, not a trading system or investment advice.
 
 ## Tests
 
+**macOS / Linux**
+
 ```sh
-python -m unittest discover -s tests -v
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+**Windows PowerShell**
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 Related public experiment: [LSTM Equity Sequence Modeling](https://github.com/0xmrpinheiro/lstm-equity-sequence-modeling)
