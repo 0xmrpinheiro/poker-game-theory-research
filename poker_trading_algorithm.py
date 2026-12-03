@@ -1,11 +1,16 @@
 """Compare a fixed monthly return-sign rule with buy-and-hold."""
 
 import argparse
+import logging
 import math
 from datetime import date
 from pathlib import Path
 
 import pandas as pd
+
+
+DEFAULT_START = date(2010, 1, 1)
+DEFAULT_END = date(2023, 1, 1)
 
 
 def sample_closes():
@@ -22,25 +27,50 @@ def monthly_closes(close, *, daily=False):
     """Validate dated closes and select one observation per consecutive month."""
     if close.empty:
         raise ValueError("No closing prices were returned.")
-    dates = pd.to_datetime(close.index, format="ISO8601", errors="coerce")
-    if dates.isna().any() or dates.has_duplicates:
-        raise ValueError("Closing prices must have valid, unique dates.")
-    if dates.tz is not None:
-        dates = dates.tz_localize(None)
+    # Keep the date as written: drop any UTC offset, which may differ from row to row.
+    labels = pd.Index(close.index.astype(str))
+    written = labels.str.replace(r"^(\d{4}-\d\d-\d\d[T ].*?)(?:Z|[+-]\d\d(?::?\d\d)?)$", r"\1", regex=True)
+    dates = pd.to_datetime(written, format="ISO8601", errors="coerce")
+    if dates.isna().any():
+        raise ValueError(f"Closing prices must have valid, unique dates; could not read '{labels[dates.isna()][0]}'.")
+    if dates.has_duplicates:
+        raise ValueError(f"Closing prices must have valid, unique dates; {dates[dates.duplicated()][0].date()} repeats.")
     close = pd.Series(pd.to_numeric(close, errors="coerce").to_numpy(), index=dates).sort_index()
-    if not close.map(math.isfinite).all() or (close <= 0).any():
-        raise ValueError("Closing prices must be positive and finite.")
+    bad = ~close.map(math.isfinite) | (close <= 0)
+    if bad.any():
+        raise ValueError(f"Closing prices must be positive and finite; check {close.index[bad][0].date()}.")
 
     months = close.index.to_period("M")
     if daily:
         close = close.groupby(months).last()
     else:
         if months.has_duplicates:
-            raise ValueError("Supply exactly one closing price per month in the CSV.")
+            raise ValueError("Supply exactly one closing price per month in the CSV; "
+                             f"{months[months.duplicated()][0]} has more than one.")
         close.index = months
-    if not close.index.equals(pd.period_range(close.index[0], close.index[-1], freq="M")):
-        raise ValueError("Monthly closing prices must be consecutive; check for missing months.")
+    missing = pd.period_range(close.index[0], close.index[-1], freq="M").difference(close.index)
+    if len(missing):
+        raise ValueError(f"Monthly closing prices must be consecutive; {missing[0]} is missing.")
     return close.rename("Close")
+
+
+def read_closes(path):
+    """Read a CSV and keep every digit, so a file from --save-csv reloads exactly."""
+    table = pd.read_csv(path, float_precision="round_trip")
+    if missing := [name for name in ("Date", "Close") if name not in table.columns]:
+        raise ValueError(f"The CSV needs Date and Close columns; missing: {', '.join(missing)}.")
+    return monthly_closes(table.set_index("Date")["Close"])
+
+
+def save_closes(path, close):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    close.rename_axis("Date").to_csv(path)
+
+
+def drop_delisting_guess(record):
+    """Yahoo's client says "possibly delisted" for any empty reply, including a network problem."""
+    record.msg = str(record.msg).replace("possibly delisted; ", "")
+    return True
 
 
 def download_closes(ticker, start, end):
@@ -54,14 +84,19 @@ def download_closes(ticker, start, end):
     if not ticker or any(c.isspace() or c == "," for c in ticker):
         raise ValueError("Supply a single ticker such as AAPL.")
 
+    logging.getLogger("yfinance").addFilter(drop_delisting_guess)
     prices = download(ticker, start=start, end=end, interval="1d", auto_adjust=True,
                       multi_level_index=False, threads=False, progress=False)
     if prices is None or prices.empty or "Close" not in prices:
-        raise ValueError(f"No adjusted daily close data for {ticker}.")
+        raise ValueError(f"No data was returned for {ticker}. Check the ticker, the dates and your network connection.")
     close = monthly_closes(prices["Close"], daily=True)
     expected = pd.period_range(start, pd.Period(end, freq="M") - 1, freq="M")
     if not close.index.equals(expected):
-        raise ValueError("The provider did not return every month in the requested period.")
+        raise ValueError(
+            f"The provider did not return every month in the requested period: it sent {close.index[0]} "
+            f"to {close.index[-1]}, and {expected.difference(close.index)[0]} is the first month missing. "
+            "Use a --start and --end inside the months it has."
+        )
     return close
 
 
@@ -85,6 +120,16 @@ def compare(close, initial_capital=10_000.0):
         "buy_and_hold": initial_capital * (1 + evaluated).cumprod(),
     })
     return pd.concat([start, values]), exposed
+
+
+def summarize(values):
+    """Yearly growth, yearly volatility and worst peak-to-trough fall of one monthly curve."""
+    returns = values.pct_change(fill_method=None).dropna()
+    return {
+        "cagr": (values.iloc[-1] / values.iloc[0]) ** (12 / len(returns)) - 1,
+        "volatility": returns.std() * math.sqrt(12),
+        "max_drawdown": (values / values.cummax() - 1).min(),
+    }
 
 
 def count_patterns(close):
@@ -121,27 +166,33 @@ def main(argv=None):
     source.add_argument("--sample", action="store_true", help="Use synthetic monthly closes (the default).")
     source.add_argument("--csv", type=Path, help="Read a CSV with Date and Close columns, one row per month.")
     source.add_argument("--ticker", help="Download adjusted daily closes, e.g. AAPL.")
-    parser.add_argument("--start", type=date.fromisoformat, default=date(2010, 1, 1))
-    parser.add_argument("--end", type=date.fromisoformat, default=date(2023, 1, 1), help="Exclusive end date.")
+    parser.add_argument("--start", type=date.fromisoformat, help=f"Used with --ticker (default {DEFAULT_START}).")
+    parser.add_argument("--end", type=date.fromisoformat,
+                        help=f"Exclusive end date, used with --ticker (default {DEFAULT_END}).")
     parser.add_argument("--capital", type=float, default=10_000.0)
+    parser.add_argument("--save-csv", type=Path, help="Save the monthly closes used; --csv reloads them.")
     parser.add_argument("--plot", type=Path, help="Save both portfolio curves to a PNG file.")
     args = parser.parse_args(argv)
+    if args.ticker is None and (args.start is not None or args.end is not None):
+        parser.error("--start and --end only apply to --ticker.")
 
     try:
-        if args.csv:
-            close = monthly_closes(pd.read_csv(args.csv, index_col="Date")["Close"])
+        if args.csv is not None:
+            close = read_closes(args.csv)
             label = f"monthly CSV ({args.csv.name})"
-        elif args.ticker:
+        elif args.ticker is not None:
             ticker = args.ticker.strip().upper()
-            close = download_closes(ticker, args.start, args.end)
+            close = download_closes(ticker, args.start or DEFAULT_START, args.end or DEFAULT_END)
             label = f"{ticker} adjusted closes from Yahoo Finance"
         else:
             close = sample_closes()
             label = "synthetic sample (not market data)"
         values, exposure = compare(close, args.capital)
+        if args.save_csv:
+            save_closes(args.save_csv, close)
         if args.plot:
             save_plot(args.plot, values, label)
-    except (KeyError, OSError, ValueError) as error:
+    except (OSError, ValueError) as error:
         parser.error(str(error))
 
     print(f"Source: {label}")
@@ -152,9 +203,15 @@ def main(argv=None):
         value = values[column].iloc[-1]
         total_return = value / args.capital - 1
         print(f"{name}: {value:,.2f} ({total_return:+.2%})")
+        risk = summarize(values[column])
+        volatility = "n/a" if math.isnan(risk["volatility"]) else f"{risk['volatility']:.2%}"
+        print(f"  CAGR {risk['cagr']:+.2%}, annualised volatility {volatility}, "
+              f"maximum drawdown {risk['max_drawdown']:.2%}")
     patterns = count_patterns(close)
     print("Three-month patterns (descriptive only; '-' includes flat months):")
     print("  " + ", ".join(f"{pattern}: {count}" for pattern, count in patterns.items()))
+    if args.save_csv:
+        print(f"Saved closes: {args.save_csv}")
     if args.plot:
         print(f"Plot: {args.plot}")
 
