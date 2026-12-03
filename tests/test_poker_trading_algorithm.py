@@ -370,3 +370,33 @@ class ExtremeNumberTests(TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertNotIn("nan", out)
         self.assertNotIn("inf", out)
+
+
+class OutputPathTests(TestCase):
+    def test_the_printed_plot_path_is_the_file_that_was_written(self):
+        with TemporaryDirectory() as directory:
+            for name, written in [("noext", "noext.png"), ("dot.", "dot.png"), ("a.b.png", "a.b.png"), (".png", ".png.png")]:
+                with self.subTest(name):
+                    code, out, _ = run_main("--sample", "--plot", f"{directory}/{name}")
+                    self.assertEqual(code, 0)
+                    self.assertIn(f"Plot: {Path(directory, written)}\n", out)
+                    self.assertTrue(Path(directory, written).is_file())
+
+    def test_a_folder_or_an_empty_plot_path_is_rejected(self):
+        with TemporaryDirectory() as directory:
+            for text in ("", " ", directory, f"{directory}/new/"):
+                with self.subTest(text):
+                    code, out, err = run_main("--sample", "--plot", text)
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertIn("is not a file name", err)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_saved_closes_and_plot_need_different_files(self):
+        with TemporaryDirectory() as directory:
+            for save, plot in [("same.png", "same.png"), ("same.png", "same"), ("same.png", "x/../same.png")]:
+                with self.subTest(plot):
+                    code, _, err = run_main(
+                        "--sample", "--save-csv", f"{directory}/{save}", "--plot", f"{directory}/{plot}")
+                    self.assertEqual(code, 2)
+                    self.assertIn("must be different files", err)
+            self.assertEqual(list(Path(directory).iterdir()), [])

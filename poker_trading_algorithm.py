@@ -3,6 +3,7 @@
 import argparse
 import logging
 import math
+import os
 from datetime import date
 from pathlib import Path
 
@@ -187,6 +188,15 @@ def save_plot(path, values, source):
     plt.close(fig)
 
 
+def plot_path(text):
+    """Return the file the plot will be written to; a name without a file type gets .png."""
+    path = Path(text)
+    if not text.strip() or text.endswith(("/", "\\")) or path.is_dir():
+        raise argparse.ArgumentTypeError(f"'{text}' is not a file name; use a name such as chart.png.")
+    has_type = os.path.splitext(path.name)[1].strip(".")
+    return path if has_type else path.with_name(path.name.rstrip(".") + ".png")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()
@@ -198,10 +208,12 @@ def main(argv=None):
                         help=f"Exclusive end date, used with --ticker (default {DEFAULT_END}).")
     parser.add_argument("--capital", type=float, default=10_000.0)
     parser.add_argument("--save-csv", type=Path, help="Save the monthly closes used; --csv reloads them.")
-    parser.add_argument("--plot", type=Path, help="Save both portfolio curves to a PNG file.")
+    parser.add_argument("--plot", type=plot_path, help="Save both portfolio curves to a PNG file.")
     args = parser.parse_args(argv)
     if args.ticker is None and (args.start is not None or args.end is not None):
         parser.error("--start and --end only apply to --ticker.")
+    if args.save_csv and args.plot and args.save_csv.resolve() == args.plot.resolve():
+        parser.error("--save-csv and --plot must be different files.")
 
     try:
         if args.csv is not None:
