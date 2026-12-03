@@ -6,11 +6,13 @@ import math
 from datetime import date
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 
 DEFAULT_START = date(2010, 1, 1)
 DEFAULT_END = date(2023, 1, 1)
+TOO_EXTREME = "The closing prices or the starting capital are too extreme to compare."
 
 
 def sample_closes():
@@ -114,6 +116,7 @@ def download_closes(ticker, start, end):
     return close
 
 
+@np.errstate(all="ignore")
 def compare(close, initial_capital=10_000.0):
     """Apply last month's signal only to subsequent returns on a shared timeline."""
     if len(close) < 4:
@@ -133,17 +136,27 @@ def compare(close, initial_capital=10_000.0):
         "heuristic": initial_capital * (1 + evaluated.where(exposed, 0.0)).cumprod(),
         "buy_and_hold": initial_capital * (1 + evaluated).cumprod(),
     })
-    return pd.concat([start, values]), exposed
+    values = pd.concat([start, values])
+    if not (np.isfinite(values) & (values > 0)).all(axis=None):
+        raise ValueError(TOO_EXTREME)
+    return values, exposed
 
 
+@np.errstate(all="ignore")
 def summarize(values):
-    """Yearly growth, yearly volatility and worst peak-to-trough fall of one monthly curve."""
+    """Total growth, yearly growth, yearly volatility and worst peak-to-trough fall of one monthly curve."""
     returns = values.pct_change(fill_method=None).dropna()
-    return {
-        "cagr": (values.iloc[-1] / values.iloc[0]) ** (12 / len(returns)) - 1,
+    growth = values.iloc[-1] / values.iloc[0]
+    summary = {
+        "total_return": growth - 1,
+        "cagr": growth ** (12 / len(returns)) - 1,
         "volatility": returns.std() * math.sqrt(12),
         "max_drawdown": (values / values.cummax() - 1).min(),
     }
+    # Times 100 because the results are printed as percentages.
+    if any(math.isinf(100 * value) for value in summary.values()):
+        raise ValueError(TOO_EXTREME)
+    return summary
 
 
 def count_patterns(close):
@@ -202,6 +215,7 @@ def main(argv=None):
             close = sample_closes()
             label = "synthetic sample (not market data)"
         values, exposure = compare(close, args.capital)
+        summaries = {column: summarize(values[column]) for column in values}
         if args.save_csv:
             save_closes(args.save_csv, close)
         if args.plot:
@@ -214,13 +228,11 @@ def main(argv=None):
     print(f"Evaluated months: {exposure.index[0]} through {exposure.index[-1]} ({len(exposure)})")
     print(f"Heuristic exposure: {exposure.sum()}/{len(exposure)} months")
     for column, name in [("heuristic", "Return-sign heuristic"), ("buy_and_hold", "Buy and hold")]:
-        value = values[column].iloc[-1]
-        total_return = value / args.capital - 1
-        print(f"{name}: {value:,.2f} ({total_return:+.2%})")
-        risk = summarize(values[column])
-        volatility = "n/a" if math.isnan(risk["volatility"]) else f"{risk['volatility']:.2%}"
-        print(f"  CAGR {risk['cagr']:+.2%}, annualised volatility {volatility}, "
-              f"maximum drawdown {risk['max_drawdown']:.2%}")
+        summary = summaries[column]
+        print(f"{name}: {values[column].iloc[-1]:,.2f} ({summary['total_return']:+.2%})")
+        volatility = "n/a" if math.isnan(summary["volatility"]) else f"{summary['volatility']:.2%}"
+        print(f"  CAGR {summary['cagr']:+.2%}, annualised volatility {volatility}, "
+              f"maximum drawdown {summary['max_drawdown']:.2%}")
     patterns = count_patterns(close)
     print("Three-month patterns (descriptive only; '-' includes flat months):")
     print("  " + ", ".join(f"{pattern}: {count}" for pattern, count in patterns.items()))

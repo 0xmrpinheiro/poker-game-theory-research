@@ -2,6 +2,7 @@ import logging
 import math
 import subprocess
 import sys
+import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import date
 from io import StringIO
@@ -337,3 +338,35 @@ class DownloadTests(TestCase):
                 code, out, err = run_main("--ticker", "AAPL")
                 self.assertEqual((code, out), (2, ""))
                 self.assertIn(message, err.splitlines()[-1])
+
+
+class ExtremeNumberTests(TestCase):
+    def test_results_too_large_or_small_for_the_computer_are_a_clean_error(self):
+        with TemporaryDirectory() as directory, warnings.catch_warnings():
+            warnings.simplefilter("error")
+            path = Path(directory) / "closes.csv"
+            plot = Path(directory) / "chart.png"
+            for closes, options in [
+                ("1e300,1e308,1e-300,1e300,1", []),
+                ("1,1,1,1e-300,1", []),
+                ("1,1,1,1e30", []),  # one month growing 1e30 times has no finite yearly rate
+                ("1e-300,1,1,1e200,1e200", []),  # nor a finite volatility
+                ("1,1.1,1.2,1.3,1.4,1.5", ["--capital", "1.7e308"]),
+                ("1,1.1,1,1e-9,1e-18", ["--capital", "1e-320"]),
+            ]:
+                rows = [f"2020-{month:02},{close}" for month, close in enumerate(closes.split(","), start=1)]
+                path.write_text("\n".join(["Date,Close", *rows]))
+                with self.subTest(closes, options=options):
+                    code, out, err = run_main("--csv", str(path), "--plot", str(plot), *options)
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertIn("too extreme to compare", err)
+                    self.assertFalse(plot.exists())
+            self.assertIn("too extreme", run_main("--sample", "--capital", "1e308")[2])
+
+    def test_large_numbers_that_fit_still_work_without_warnings(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            code, out, err = run_main("--sample", "--capital", "1e300")
+        self.assertEqual((code, err), (0, ""))
+        self.assertNotIn("nan", out)
+        self.assertNotIn("inf", out)
