@@ -4,6 +4,7 @@ import argparse
 import logging
 import math
 import os
+import warnings
 from datetime import date
 from pathlib import Path
 
@@ -13,6 +14,7 @@ import pandas as pd
 
 DEFAULT_START = date(2010, 1, 1)
 DEFAULT_END = date(2023, 1, 1)
+ROW_LENGTH_HELP = "A CSV row has more values than the header; use commas only between columns."
 TOO_EXTREME = "The closing prices or the starting capital are too extreme to compare."
 
 
@@ -63,9 +65,26 @@ def monthly_closes(close, *, daily=False):
     return close.rename("Close")
 
 
+def read_table(path):
+    """Read a comma-separated file; a comma at the end of a row is allowed."""
+    with warnings.catch_warnings(record=True, action="ignore") as extra_values:
+        warnings.simplefilter("always", pd.errors.ParserWarning)
+        try:
+            table = pd.read_csv(path, index_col=False, float_precision="round_trip")
+        except pd.errors.ParserError as error:
+            raise ValueError(f"{ROW_LENGTH_HELP} ({' '.join(str(error).split())})") from error
+    header = str(table.columns[0])
+    for separator, name in [(";", "semicolons"), ("\t", "tabs"), ("|", "vertical bars")]:
+        if len(table.columns) == 1 and separator in header:
+            raise ValueError(f"The CSV separates its columns with {name}; use commas.")
+    if extra_values:
+        raise ValueError(ROW_LENGTH_HELP)
+    return table
+
+
 def read_closes(path):
     """Read a CSV and keep every digit, so a file from --save-csv reloads exactly."""
-    table = pd.read_csv(path, float_precision="round_trip")
+    table = read_table(path)
     if missing := [name for name in ("Date", "Close") if name not in table.columns]:
         raise ValueError(f"The CSV needs Date and Close columns; missing: {', '.join(missing)}.")
     return monthly_closes(table.set_index("Date")["Close"])

@@ -400,3 +400,25 @@ class OutputPathTests(TestCase):
                     self.assertEqual(code, 2)
                     self.assertIn("must be different files", err)
             self.assertEqual(list(Path(directory).iterdir()), [])
+
+
+class CsvFormatTests(TestCase):
+    def read(self, text):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "closes.csv"
+            path.write_text(text)
+            return read_closes(path)
+
+    def test_a_comma_at_the_end_of_each_row_does_not_shift_columns(self):
+        self.assertEqual(self.read("Date,Close\n2020-01,1.5,\n2020-02,2.5,\n").tolist(), [1.5, 2.5])
+
+    def test_an_extra_value_is_an_error_and_not_dropped(self):
+        for rows in ("2020-01,1,234.5\n2020-02,1,235.5", "2020-01,999\n2020-02,1,235.5"):
+            with self.subTest(rows), self.assertRaisesRegex(ValueError, "more values than the header"):
+                self.read(f"Date,Close\n{rows}\n")
+
+    def test_another_separator_is_named(self):
+        for separator, name in [(";", "semicolons"), ("\t", "tabs"), ("|", "vertical bars")]:
+            for close in ("1.5", "1,5"):
+                with self.subTest(name, close=close), self.assertRaisesRegex(ValueError, f"columns with {name}"):
+                    self.read(f"Date{separator}Close\n2020-01{separator}{close}\n")
