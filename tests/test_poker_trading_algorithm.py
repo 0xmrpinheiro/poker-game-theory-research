@@ -90,8 +90,8 @@ class MonthlyComparisonTests(TestCase):
         self.assertEqual(monthly_closes(close).index.astype(str).tolist(), ["2020-01", "2020-02", "2020-03", "2020-04"])
 
     def test_dates_may_end_in_utc(self):
-        close = pd.Series([1.0, 2.0], index=["2020-01-31 00:00:00 UTC", "2020-02-29 23:59 UTC"])
-        self.assertEqual(monthly_closes(close).index.astype(str).tolist(), ["2020-01", "2020-02"])
+        close = pd.Series([1.0, 2.0, 3.0], index=["2020-01-31 00:00:00 UTC", "2020-02-29 23:59 UTC", "2020-03-31 UTC"])
+        self.assertEqual(monthly_closes(close).index.astype(str).tolist(), ["2020-01", "2020-02", "2020-03"])
 
     def test_saved_closes_reload_with_every_digit(self):
         close = pd.Series([0.1 + 0.2, 100 / 3, 1 / 7, 181613.05 / 1.1, 6.373857021331787 / 3],
@@ -375,12 +375,15 @@ class ExtremeNumberTests(TestCase):
 class OutputPathTests(TestCase):
     def test_the_printed_plot_path_is_the_file_that_was_written(self):
         with TemporaryDirectory() as directory:
-            for name, written in [("noext", "noext.png"), ("dot.", "dot.png"), ("a.b.png", "a.b.png"), (".png", ".png.png")]:
-                with self.subTest(name):
-                    code, out, _ = run_main("--sample", "--plot", f"{directory}/{name}")
-                    self.assertEqual(code, 0)
+            code, out, _ = run_main("--sample", "--plot", f"{directory}/noext")
+            self.assertEqual(code, 0)
+            self.assertIn(f"Plot: {Path(directory, 'noext.png')}\n", out)
+            self.assertEqual([path.name for path in Path(directory).iterdir()], ["noext.png"])
+            for name, written in [("dot.", "dot.png"), ("a.b.png", "a.b.png"), (".png", ".png.png")]:
+                with self.subTest(name), patch("poker_trading_algorithm.save_plot") as save_plot:
+                    _, out, _ = run_main("--sample", "--plot", f"{directory}/{name}")
+                    self.assertEqual(save_plot.call_args.args[0], Path(directory, written))
                     self.assertIn(f"Plot: {Path(directory, written)}\n", out)
-                    self.assertTrue(Path(directory, written).is_file())
 
     def test_a_folder_or_an_empty_plot_path_is_rejected(self):
         with TemporaryDirectory() as directory:

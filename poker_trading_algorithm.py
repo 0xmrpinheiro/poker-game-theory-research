@@ -30,9 +30,8 @@ def sample_closes():
 
 def written_dates(index):
     """Read ISO dates as written: drop any time zone, which may differ from row to row."""
-    written = pd.Index(index.astype(str)).str.replace(
-        r"^(\d{4}-\d\d-\d\d[T ].*?)\s*(?:Z|UTC|[+-]\d\d(?::?\d\d)?)$", r"\1", regex=True,
-    )
+    written = pd.Index(index.astype(str)).str.replace(r"\s*UTC$", "", regex=True)
+    written = written.str.replace(r"^(\d{4}-\d\d-\d\d[T ].*?)(?:Z|[+-]\d\d(?::?\d\d)?)$", r"\1", regex=True)
     return pd.to_datetime(written, format="ISO8601", errors="coerce")
 
 
