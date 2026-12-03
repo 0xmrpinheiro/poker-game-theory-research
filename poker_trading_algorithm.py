@@ -23,16 +23,22 @@ def sample_closes():
     return pd.Series(prices, index=dates, name="Close")
 
 
+def written_dates(index):
+    """Read ISO dates as written: drop any time zone, which may differ from row to row."""
+    written = pd.Index(index.astype(str)).str.replace(
+        r"^(\d{4}-\d\d-\d\d[T ].*?)\s*(?:Z|UTC|[+-]\d\d(?::?\d\d)?)$", r"\1", regex=True,
+    )
+    return pd.to_datetime(written, format="ISO8601", errors="coerce")
+
+
 def monthly_closes(close, *, daily=False):
     """Validate dated closes and select one observation per consecutive month."""
     if close.empty:
         raise ValueError("No closing prices were returned.")
-    # Keep the date as written: drop any UTC offset, which may differ from row to row.
-    labels = pd.Index(close.index.astype(str))
-    written = labels.str.replace(r"^(\d{4}-\d\d-\d\d[T ].*?)(?:Z|[+-]\d\d(?::?\d\d)?)$", r"\1", regex=True)
-    dates = pd.to_datetime(written, format="ISO8601", errors="coerce")
+    dates = written_dates(close.index)
     if dates.isna().any():
-        raise ValueError(f"Closing prices must have valid, unique dates; could not read '{labels[dates.isna()][0]}'.")
+        raise ValueError("Closing prices must have valid, unique dates; "
+                         f"could not read '{close.index[dates.isna()][0]}'.")
     if dates.has_duplicates:
         raise ValueError(f"Closing prices must have valid, unique dates; {dates[dates.duplicated()][0].date()} repeats.")
     close = pd.Series(pd.to_numeric(close, errors="coerce").to_numpy(), index=dates).sort_index()
@@ -85,11 +91,19 @@ def download_closes(ticker, start, end):
         raise ValueError("Supply a single ticker such as AAPL.")
 
     logging.getLogger("yfinance").addFilter(drop_delisting_guess)
-    prices = download(ticker, start=start, end=end, interval="1d", auto_adjust=True,
-                      multi_level_index=False, threads=False, progress=False)
-    if prices is None or prices.empty or "Close" not in prices:
+    try:
+        prices = download(ticker, start=start, end=end, interval="1d", auto_adjust=True,
+                          multi_level_index=False, threads=False, progress=False)
+    except Exception as error:
+        raise ValueError(" ".join(f"The download failed: {type(error).__name__}: {error}".split())) from error
+    if prices is None or prices.empty:
         raise ValueError(f"No data was returned for {ticker}. Check the ticker, the dates and your network connection.")
-    close = monthly_closes(prices["Close"], daily=True)
+    if "Close" not in prices or prices["Close"].ndim > 1:
+        raise ValueError("The download has an unexpected layout: it needs exactly one Close column.")
+    # The provider may send days outside the requested period.
+    dates = written_dates(prices.index)
+    outside = (dates < pd.Timestamp(start)) | (dates >= pd.Timestamp(end))
+    close = monthly_closes(prices["Close"][~outside], daily=True)
     expected = pd.period_range(start, pd.Period(end, freq="M") - 1, freq="M")
     if not close.index.equals(expected):
         raise ValueError(

@@ -88,6 +88,10 @@ class MonthlyComparisonTests(TestCase):
         ])
         self.assertEqual(monthly_closes(close).index.astype(str).tolist(), ["2020-01", "2020-02", "2020-03", "2020-04"])
 
+    def test_dates_may_end_in_utc(self):
+        close = pd.Series([1.0, 2.0], index=["2020-01-31 00:00:00 UTC", "2020-02-29 23:59 UTC"])
+        self.assertEqual(monthly_closes(close).index.astype(str).tolist(), ["2020-01", "2020-02"])
+
     def test_saved_closes_reload_with_every_digit(self):
         close = pd.Series([0.1 + 0.2, 100 / 3, 1 / 7, 181613.05 / 1.1, 6.373857021331787 / 3],
                           index=pd.period_range("2020-01", periods=5, freq="M"), name="Close")
@@ -295,3 +299,41 @@ class MonthlyComparisonTests(TestCase):
             code, _, err = run_main("--csv", str(path))
         self.assertEqual(code, 2)
         self.assertIn("missing: Date, Close", err)
+
+
+class DownloadTests(TestCase):
+    def fetch(self, days, closes=None, start=date(2020, 1, 1), end=date(2020, 7, 1)):
+        closes = closes or range(1, len(days) + 1)
+        prices = pd.DataFrame({"Close": closes}, index=pd.to_datetime(days))
+        with patch("yfinance.download", return_value=prices):
+            return download_closes("AAPL", start, end)
+
+    def test_days_outside_the_requested_period_are_left_out(self):
+        days = ["2020-01-31", "2020-02-28", "2020-03-31", "2020-04-30", "2020-05-29", "2020-06-30"]
+        for extra in (["2020-07-01"], ["2019-12-31"], ["2019-12-31", "2020-07-01"], ["2018-06-29"]):
+            with self.subTest(extra):
+                close = self.fetch(days + extra, [1, 2, 3, 4, 5, 6] + [99] * len(extra))
+                self.assertEqual(close.tolist(), [1, 2, 3, 4, 5, 6])
+        # A price outside the period cannot cause an error either.
+        self.assertEqual(len(self.fetch(["2019-12-31", *days], [-1, 1, 2, 3, 4, 5, 6])), 6)
+        with self.assertRaisesRegex(ValueError, "2020-06 is the first month missing"):
+            self.fetch([*days[:-1], "2020-07-01"])
+        with self.assertRaisesRegex(ValueError, "No closing prices"):
+            self.fetch(["2020-07-01"])
+
+    def test_first_and_last_day_of_the_period_count(self):
+        close = self.fetch(["2019-12-31", "2020-01-01", "2020-02-29", "2020-03-01"], [9, 1, 2, 9], end=date(2020, 3, 1))
+        self.assertEqual(close.tolist(), [1, 2])
+
+    def test_unexpected_download_problems_are_one_line_errors(self):
+        levels = pd.MultiIndex.from_tuples([("Close", "AAPL")])
+        days = pd.to_datetime(["2020-01-31", "2020-02-28"])
+        for reply, message in [
+            ({"side_effect": RuntimeError("rate\nlimited")}, "The download failed: RuntimeError: rate limited"),
+            ({"return_value": pd.DataFrame([[1.0], [2.0]], index=days, columns=levels)}, "exactly one Close column"),
+            ({"return_value": pd.DataFrame({"Open": [1.0, 2.0]}, index=days)}, "exactly one Close column"),
+        ]:
+            with self.subTest(message), patch("yfinance.download", **reply):
+                code, out, err = run_main("--ticker", "AAPL")
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(message, err.splitlines()[-1])
