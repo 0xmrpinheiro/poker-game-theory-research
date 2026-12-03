@@ -2,18 +2,23 @@ import logging
 import math
 import subprocess
 import sys
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import date
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+import matplotlib
 import pandas as pd
+from matplotlib import pyplot as plt
 
 from poker_trading_algorithm import (
     compare,
     count_patterns,
     download_closes,
+    main,
     monthly_closes,
     read_closes,
     sample_closes,
@@ -23,6 +28,26 @@ from poker_trading_algorithm import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
+# Every combination of rising, falling and flat months that the rule treats differently.
+FLAT_MONTHS = pd.Series([100, 110, 110, 110, 99, 99, 108.9, 119.79, 107.811, 129.3732],
+                        index=pd.period_range("2020-01", periods=10, freq="M", name="Date"), name="Close")
+
+
+class March2020(date):
+    @classmethod
+    def today(cls):
+        return cls(2020, 3, 15)
+
+
+def run_main(*arguments):
+    """Return the exit code, standard output and standard error of the command."""
+    out, err, code = StringIO(), StringIO(), 0
+    with redirect_stdout(out), redirect_stderr(err):
+        try:
+            main(list(arguments))
+        except SystemExit as stop:
+            code = stop.code
+    return code, out.getvalue(), err.getvalue()
 
 
 class MonthlyComparisonTests(TestCase):
@@ -86,6 +111,11 @@ class MonthlyComparisonTests(TestCase):
             ("single ticker", lambda: download_closes("AAPL,MSFT", date(2020, 1, 1), date(2020, 3, 1))),
             ("four monthly closes", lambda: compare(sample_closes().iloc[:3])),
             ("capital", lambda: compare(sample_closes(), 0)),
+            ("capital", lambda: compare(sample_closes(), math.nan)),
+            ("capital", lambda: compare(sample_closes(), math.inf)),
+            ("first-of-month", lambda: download_closes("AAPL", date(2020, 1, 1), date(2020, 3, 2))),
+            ("chronological", lambda: download_closes("AAPL", date(2020, 1, 1), date(2020, 1, 1))),
+            ("chronological", lambda: download_closes("AAPL", date(2020, 3, 1), date(2020, 1, 1))),
         ]
         for message, call in cases:
             with self.subTest(message), self.assertRaisesRegex(ValueError, message):
@@ -135,22 +165,100 @@ class MonthlyComparisonTests(TestCase):
         self.assertTrue(download.call_args.kwargs["auto_adjust"])
         self.assertEqual(download.call_args.kwargs["interval"], "1d")
 
+    def test_months_up_to_the_unfinished_one_can_be_downloaded(self):
+        prices = pd.DataFrame({"Close": [1.0, 2.0]}, index=pd.to_datetime(["2020-01-31", "2020-02-28"]))
+        with patch("poker_trading_algorithm.date", March2020), patch("yfinance.download", return_value=prices):
+            self.assertEqual(download_closes("AAPL", date(2020, 1, 1), date(2020, 3, 1)).tolist(), [1.0, 2.0])
+            with self.assertRaisesRegex(ValueError, "unfinished month"):
+                download_closes("AAPL", date(2020, 1, 1), date(2020, 4, 1))
+
     def test_offline_quickstart_writes_a_headless_plot(self):
         with TemporaryDirectory() as directory:
             plot = Path(directory) / "poker-comparison.png"
-            result = self.run_cli("--sample", "--plot", str(plot))
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "poker_trading_algorithm.py"), "--sample", "--plot", str(plot)],
+                cwd=ROOT, capture_output=True, text=True, timeout=60, check=True,
+            )
             self.assertTrue(plot.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
-        self.assertIn("synthetic sample (not market data)", result)
-        self.assertIn("Shared starting close: 2020-02", result)
-        self.assertIn("through 2023-12 (46)", result)
-        self.assertIn("Buy and hold:", result)
+        self.assertIn("synthetic sample (not market data)", result.stdout)
+        self.assertIn("Shared starting close: 2020-02", result.stdout)
+        self.assertIn("through 2023-12 (46)", result.stdout)
+        self.assertIn("Buy and hold:", result.stdout)
+
+    def test_flat_months_print_these_exact_numbers(self):
+        # Exposed in 5 of 7 months: 0.9 * 1 * 1.1 * 1.1 * 0.9 = 0.9801, against 129.3732 / 110 = 1.17612.
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "flat.csv"
+            FLAT_MONTHS.to_csv(path)
+            code, out, err = run_main("--csv", str(path), "--capital", "1000")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.splitlines(), [
+            "Source: monthly CSV (flat.csv)",
+            "Shared starting close: 2020-03; starting capital: 1,000.00",
+            "Evaluated months: 2020-04 through 2020-10 (7)",
+            "Heuristic exposure: 5/7 months",
+            "Return-sign heuristic: 980.10 (-1.99%)",
+            "  CAGR -3.39%, annualised volatility 28.28%, maximum drawdown -10.00%",
+            "Buy and hold: 1,176.12 (+17.61%)",
+            "  CAGR +32.06%, annualised volatility 38.54%, maximum drawdown -10.00%",
+            "Three-month patterns (descriptive only; '-' includes flat months):",
+            "  ++-: 1, +-+: 1, +--: 1, -++: 1, --+: 1, ---: 2",
+        ])
+
+    def test_flat_months_follow_the_written_rule(self):
+        _, exposure = compare(FLAT_MONTHS)
+        self.assertEqual(exposure.tolist(), [False, True, True, True, True, True, False])
+
+    def test_one_scored_month_has_no_volatility(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "short.csv"
+            FLAT_MONTHS.iloc[:4].to_csv(path)
+            code, out, _ = run_main("--csv", str(path))
+        self.assertEqual(code, 0)
+        self.assertIn("Heuristic exposure: 0/1 months\nReturn-sign heuristic: 10,000.00 (+0.00%)\n", out)
+        self.assertEqual(out.count("annualised volatility n/a"), 2)
+
+    def test_ticker_options_reach_the_download(self):
+        days = pd.date_range("2010-01-01", "2022-12-31")
+        prices = pd.DataFrame({"Close": range(1, len(days) + 1)}, index=days)
+        for options, start, end, period in [
+            ([], date(2010, 1, 1), date(2023, 1, 1), "2010-04 through 2022-12 (153)"),
+            (["--start", "2015-02-01"], date(2015, 2, 1), date(2023, 1, 1), "2015-05 through 2022-12 (92)"),
+            (["--end", "2012-06-01"], date(2010, 1, 1), date(2012, 6, 1), "2010-04 through 2012-05 (26)"),
+        ]:
+            sent = prices.loc[str(start):str(end)].iloc[:-1] if end.year < 2023 else prices.loc[str(start):]
+            with self.subTest(options), patch("yfinance.download", return_value=sent) as download:
+                code, out, _ = run_main("--ticker", " aapl ", *options)
+                self.assertEqual(code, 0)
+                self.assertEqual(download.call_args.args, ("AAPL",))
+                self.assertEqual(download.call_args.kwargs["start"], start)
+                self.assertEqual(download.call_args.kwargs["end"], end)
+                self.assertIn("Source: AAPL adjusted closes from Yahoo Finance\n", out)
+                self.assertIn(f"Evaluated months: {period}\n", out)
+
+    def test_plot_draws_each_curve_under_its_own_name(self):
+        matplotlib.use("svg")
+        values, _ = compare(sample_closes(), 500)
+        with TemporaryDirectory() as directory, patch("matplotlib.pyplot.close"):
+            path = Path(directory) / "new" / "folder" / "chart.png"
+            code, out, _ = run_main("--sample", "--capital", "500", "--plot", str(path))
+            self.assertTrue(path.read_bytes().startswith(b"\x89PNG"))
+        figure = plt.gcf()
+        self.assertEqual(matplotlib.get_backend().lower(), "agg")
+        lines = {line.get_label(): line.get_ydata().tolist() for line in figure.axes[0].lines}
+        self.assertEqual(lines, {
+            "Buy and hold": values["buy_and_hold"].tolist(), "Return-sign heuristic": values["heuristic"].tolist(),
+        })
+        self.assertEqual(code, 0)
+        self.assertIn(f"Plot: {path}\n", out)
+        plt.close(figure)
 
     def test_csv_quickstart_reproduces_sample_values(self):
         sample = sample_closes().rename_axis("Date")
         with TemporaryDirectory() as directory:
             path = Path(directory) / "monthly.csv"
             sample.to_csv(path)
-            output = self.run_cli("--csv", str(path))
+            _, output, _ = run_main("--csv", str(path))
         self.assertIn("monthly CSV (monthly.csv)", output)
         values, _ = compare(sample)
         self.assertIn(f"Buy and hold: {values['buy_and_hold'].iloc[-1]:,.2f}", output)
@@ -158,8 +266,8 @@ class MonthlyComparisonTests(TestCase):
     def test_saved_sample_reloads_to_the_same_result(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "closes.csv"
-            saved = self.run_cli("--sample", "--save-csv", str(path))
-            reloaded = self.run_cli("--csv", str(path))
+            _, saved, _ = run_main("--sample", "--save-csv", str(path))
+            _, reloaded, _ = run_main("--csv", str(path))
         self.assertIn(f"Saved closes: {path}", saved)
         results = [line for line in saved.splitlines() if not line.startswith(("Source:", "Saved closes:"))]
         self.assertEqual(results, reloaded.splitlines()[1:])
@@ -172,29 +280,18 @@ class MonthlyComparisonTests(TestCase):
             (["--sample", "--end", "2015-01-01"], "only apply to --ticker"),
             (["--csv", "prices.csv", "--start", "2015-01-01"], "only apply to --ticker"),
             (["--csv", "does-not-exist.csv"], "No such file"),
-            (["--csv", "README.md"], "error:"),
+            (["--csv", str(ROOT / "README.md")], "error:"),
+            (["--capital", "nan"], "Starting capital must be positive and finite"),
         ]:
             with self.subTest(arguments):
-                result = self.start_cli(*arguments)
-                self.assertEqual(result.returncode, 2)
-                self.assertIn(message, result.stderr)
-                self.assertNotIn("Traceback", result.stderr)
+                code, out, err = run_main(*arguments)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(message, err)
 
     def test_csv_without_the_needed_columns_names_them(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "prices.csv"
             path.write_text("Day,close\n2020-01,1\n")
-            result = self.start_cli("--csv", str(path))
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("missing: Date, Close", result.stderr)
-
-    def run_cli(self, *args):
-        result = self.start_cli(*args)
-        result.check_returncode()
-        return result.stdout
-
-    def start_cli(self, *args):
-        return subprocess.run(
-            [sys.executable, str(ROOT / "poker_trading_algorithm.py"), *args], cwd=ROOT,
-            capture_output=True, text=True, timeout=60,
-        )
+            code, _, err = run_main("--csv", str(path))
+        self.assertEqual(code, 2)
+        self.assertIn("missing: Date, Close", err)
