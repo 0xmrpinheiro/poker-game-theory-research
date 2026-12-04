@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    # Every Monday at 06:17 UTC.
+    - cron: '17 6 * * 1'
 
 permissions:
   contents: read
@@ -13,8 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        python-version: ['3.12', '3.13', '3.14']
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ['3.11', '3.12', '3.13', '3.14']
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -30,3 +33,94 @@ jobs:
       - run: python -m unittest discover -s tests -v
       - name: Run the documented offline comparison
         run: python poker_trading_algorithm.py --sample --plot poker-comparison.png
+
+  # Runs the README quick-start commands as written. The checkout replaces the git clone step.
+  quickstart:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Quick start (macOS / Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -e
+          python3.12 -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt
+          .venv/bin/python poker_trading_algorithm.py --sample --plot poker-comparison.png
+          .venv/bin/python -m unittest discover -s tests -v
+          test -s poker-comparison.png
+      - name: Quick start (Windows PowerShell)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          py -3.12 -m venv .venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\.venv\Scripts\python.exe poker_trading_algorithm.py --sample --plot poker-comparison.png
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path poker-comparison.png)) { exit 1 }
+
+  # Fails when a package that users install has a known vulnerability.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - run: python -m pip install pip-audit
+      - run: python -m pip_audit --strict -r requirements.txt
+
+  # Live Yahoo Finance download. Weekly run only, and it never blocks:
+  # the provider can be down or change its data.
+  live-yahoo:
+    if: github.event_name == 'schedule'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: python poker_trading_algorithm.py --ticker AAPL --start 2010-01-01 --end 2023-01-01 --save-csv aapl.csv
+
+  all-checks-passed:
+    name: all checks passed
+    if: always()
+    needs: [verify, quickstart, audit, live-yahoo]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check that every blocking job passed
+        env:
+          VERIFY: ${{ needs.verify.result }}
+          QUICKSTART: ${{ needs.quickstart.result }}
+          AUDIT: ${{ needs.audit.result }}
+          LIVE: ${{ needs.live-yahoo.result }}
+        run: |
+          echo "verify=$VERIFY quickstart=$QUICKSTART audit=$AUDIT live-yahoo=$LIVE (live-yahoo does not block)"
+          test "$VERIFY" = success
+          test "$QUICKSTART" = success
+          test "$AUDIT" = success
