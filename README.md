@@ -9,7 +9,7 @@ code does not model a poker game, estimate probabilities, or learn a strategy.
 
 ## Quick start: no market data needed
 
-Use **Python 3.12**. Installing dependencies requires internet access; the
+Use **Python 3.12, 3.13 or 3.14** (the commands below use 3.12). Installing dependencies requires internet access; the
 synthetic example and tests run offline after that.
 
 ```sh
@@ -38,10 +38,16 @@ above is from this synthetic example, not the AAPL run.
 
 ## Reproduce the historical AAPL comparison
 
-With the virtual environment active:
+**macOS / Linux**
 
 ```sh
-python poker_trading_algorithm.py --ticker AAPL --start 2010-01-01 --end 2023-01-01
+.venv/bin/python poker_trading_algorithm.py --ticker AAPL --start 2010-01-01 --end 2023-01-01 --save-csv aapl.csv
+```
+
+**Windows PowerShell**
+
+```powershell
+.\.venv\Scripts\python.exe poker_trading_algorithm.py --ticker AAPL --start 2010-01-01 --end 2023-01-01 --save-csv aapl.csv
 ```
 
 The script downloads adjusted daily closes from Yahoo Finance and uses the
@@ -50,19 +56,34 @@ and exclusive end. Two monthly returns warm up the rule: both portfolios
 start at the **March 2010 close** and are evaluated from **April 2010 through
 December 2022** (153 months).
 
-| AAPL comparison | Final hypothetical value | Cumulative return |
-| --- | ---: | ---: |
-| Return-sign heuristic | 108,777.22 | +987.77% |
-| Buy and hold | 181,613.13 | +1,716.13% |
+| AAPL comparison | Final hypothetical value | Cumulative return | CAGR | Annualised volatility | Maximum drawdown |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Return-sign heuristic | 108,777.12 | +987.77% | +20.59% | 24.86% | -38.78% |
+| Buy and hold | 181,613.03 | +1,716.13% | +25.53% | 27.60% | -39.54% |
 
-These are results from one download, using 10,000 in starting capital without
-trading costs. Adjusted historical data can change. For a frozen input, supply
-your own CSV with `Date` (ISO date) and `Close` (adjusted month-end close)
-columns, one row per consecutive month:
+These are results from one download on 3 December 2026 (pandas 2.3.3, yfinance
+1.8.0), using 10,000 in starting capital without trading costs. Adjusted
+historical data can change, so a new download may differ by a few cents or more.
+
+`--save-csv` keeps the monthly closes that were used. Reload the file to get
+exactly the same results, with no network:
+
+**macOS / Linux**
 
 ```sh
-python poker_trading_algorithm.py --csv monthly-closes.csv --plot comparison.png
+.venv/bin/python poker_trading_algorithm.py --csv aapl.csv --plot comparison.png
 ```
+
+**Windows PowerShell**
+
+```powershell
+.\.venv\Scripts\python.exe poker_trading_algorithm.py --csv aapl.csv --plot comparison.png
+```
+
+You can also supply your own CSV with `Date` and `Close` (adjusted month-end
+close) columns, one row per consecutive month. Dates can be `YYYY-MM` or
+`YYYY-MM-DD`. If a date also has a time and a time zone (`Z`, `UTC` or an offset
+such as `+02:00`), the script uses the day as written.
 
 ## How the comparison works
 
@@ -73,6 +94,9 @@ python poker_trading_algorithm.py --csv monthly-closes.csv --plot comparison.png
 - Buy-and-hold stays fully exposed for every scored month. Both use the same
   adjusted-close returns and starting capital. The calculation assumes
   rebalancing at month-end closes and zero return on cash.
+- **CAGR** is the steady yearly growth that gives the same final value.
+  **Annualised volatility** shows how much monthly returns vary, scaled to a
+  year. **Maximum drawdown** is the worst fall from a peak, using month-end values.
 - The script also counts overlapping three-month sign patterns. These counts
   are descriptive only and do not choose the rule.
 
@@ -82,8 +106,16 @@ educational research, not a trading system or investment advice.
 
 ## Tests
 
+**macOS / Linux**
+
 ```sh
-python -m unittest discover -s tests -v
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+**Windows PowerShell**
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 Related public experiment: [LSTM Equity Sequence Modeling](https://github.com/0xmrpinheiro/lstm-equity-sequence-modeling)
