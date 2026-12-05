@@ -7,6 +7,10 @@ code does not model a poker game, estimate probabilities, or learn a strategy.
 
 ![Offline demo comparing the return-sign heuristic with buy-and-hold on synthetic monthly prices](docs/poker-comparison.png)
 
+**Status: complete.** This experiment is finished. It still gets bug fixes and
+dependency updates, but no new features are planned. If something is broken,
+[open an issue](https://github.com/0xmrpinheiro/poker-game-theory-research/issues/new).
+
 ## What this is and is not
 
 - It **is** a small teaching example. It shows how to compare a fixed rule with
