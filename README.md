@@ -158,4 +158,4 @@ The tests use only `unittest`. If you install pytest yourself, a plain
 Related public experiment: [LSTM Equity Sequence Modeling](https://github.com/0xmrpinheiro/lstm-equity-sequence-modeling)
 compares one-step forecast errors against a previous-close baseline.
 
-Licensed under [GPL-3.0](LICENSE).
+Licensed under the [MIT license](LICENSE).
