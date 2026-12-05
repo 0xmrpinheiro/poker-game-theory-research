@@ -7,10 +7,26 @@ code does not model a poker game, estimate probabilities, or learn a strategy.
 
 ![Offline demo comparing the return-sign heuristic with buy-and-hold on synthetic monthly prices](docs/poker-comparison.png)
 
+## What this is and is not
+
+- It **is** a small teaching example. It shows how to compare a fixed rule with
+  buy-and-hold on the same months, with no look-ahead.
+- "Poker" is only a metaphor. The rule looks at the sign of recent monthly
+  returns, a bit like reading the last few hands. There is no card game, no
+  game theory, no odds and no learning in the code.
+- It is **not** a strategy to trade. It is one past test on one ticker, with
+  no fees, slippage or taxes. It is not investment advice.
+
+## Supported
+
+Python 3.11, 3.12, 3.13 and 3.14 on Linux, macOS and Windows. CI tests every
+one of these pairs.
+
 ## Quick start: no market data needed
 
-Use **Python 3.12, 3.13 or 3.14** (the commands below use 3.12). Installing dependencies requires internet access; the
-synthetic example and tests run offline after that.
+You need Python and git. The commands below use Python 3.12; any supported
+version works if you change the number. The install needs internet access.
+After that, the synthetic example and the tests run offline.
 
 ```sh
 git clone https://github.com/0xmrpinheiro/poker-game-theory-research.git
@@ -31,6 +47,24 @@ python3.12 -m venv .venv
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe poker_trading_algorithm.py --sample --plot poker-comparison.png
+```
+
+`py` comes with the python.org installer. These commands do not need you to
+activate the virtual environment. The last
+command prints this (output from Python 3.12 on Linux):
+
+```text
+Source: synthetic sample (not market data)
+Shared starting close: 2020-02; starting capital: 10,000.00
+Evaluated months: 2020-03 through 2023-12 (46)
+Heuristic exposure: 30/46 months
+Return-sign heuristic: 14,389.60 (+43.90%)
+  CAGR +9.96%, annualised volatility 8.95%, maximum drawdown -2.98%
+Buy and hold: 28,279.35 (+182.79%)
+  CAGR +31.15%, annualised volatility 12.52%, maximum drawdown -3.47%
+Three-month patterns (descriptive only; '-' includes flat months):
+  ++-: 11, +-+: 12, +--: 4, -++: 11, -+-: 4, --+: 4
+Plot: poker-comparison.png
 ```
 
 Open `poker-comparison.png` to see both curves starting at 10,000. The chart
@@ -118,7 +152,10 @@ educational research, not a trading system or investment advice.
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
+The tests use only `unittest`. If you install pytest yourself, a plain
+`pytest` in the project folder runs the same tests.
+
 Related public experiment: [LSTM Equity Sequence Modeling](https://github.com/0xmrpinheiro/lstm-equity-sequence-modeling)
 compares one-step forecast errors against a previous-close baseline.
 
-Licensed under [GPL-3.0](LICENSE).
+Licensed under the [MIT license](LICENSE).
