@@ -49,7 +49,8 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe poker_trading_algorithm.py --sample --plot poker-comparison.png
 ```
 
-These commands do not need you to activate the virtual environment. The last
+`py` comes with the python.org installer. These commands do not need you to
+activate the virtual environment. The last
 command prints this (output from Python 3.12 on Linux):
 
 ```text
